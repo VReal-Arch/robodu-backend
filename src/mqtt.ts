@@ -6,6 +6,8 @@ import { isKnownRobot } from "./robots";
 interface Handlers {
   onTelemetry: (msg: TelemetryMsg) => void;
   onHeartbeat: (msg: HeartbeatMsg) => void;
+  /** Dipanggil saat sambungan ke broker naik/turun. */
+  onBrokerChange?: (connected: boolean) => void;
 }
 
 const P = config.topicPrefix;
@@ -14,6 +16,7 @@ export class MqttBridge {
   private client: MqttClient;
   /** Last error message from the broker, for /health diagnostics. */
   lastError: string | null = null;
+  private wasUp = false;
 
   /** True while the MQTT session to the broker is up. */
   get connected(): boolean {
@@ -25,6 +28,10 @@ export class MqttBridge {
       username: config.mqttUsername,
       password: config.mqttPassword,
       reconnectPeriod: 2000,
+      connectTimeout: 10_000,
+      // Bawaan 60 s: kalau jalur ke HiveMQ mati diam-diam, backend baru sadar
+      // 1,5 menit kemudian. 20 s membuatnya sadar dalam ~30 s.
+      keepalive: 20,
       // A duplicate clientId makes the broker kick the older session, which
       // shows up as an endless connect/disconnect loop. Keep it unique.
       clientId: `robodu-backend-${Math.random().toString(16).slice(2, 10)}`,
@@ -34,6 +41,7 @@ export class MqttBridge {
     this.client.on("connect", () => {
       this.lastError = null;
       console.log(`[mqtt] connected to ${config.mqttUrl}`);
+      handlers.onBrokerChange?.(true);
       this.client.subscribe([`${P}/+/telemetry`, `${P}/+/heartbeat`], (err) => {
         if (err) console.error("[mqtt] subscribe error", err);
         else console.log(`[mqtt] subscribed to ${P}/+/telemetry, ${P}/+/heartbeat`);
@@ -45,6 +53,17 @@ export class MqttBridge {
       console.error("[mqtt] error", e.message);
     });
     this.client.on("reconnect", () => console.log("[mqtt] reconnecting..."));
+    this.client.on("close", () => {
+      // "close" juga muncul saat percobaan sambung ulang gagal, jadi hanya
+      // dilaporkan sekali per putus.
+      if (!this.wasUp) return;
+      this.wasUp = false;
+      console.warn("[mqtt] koneksi ke broker terputus");
+      handlers.onBrokerChange?.(false);
+    });
+    this.client.on("connect", () => {
+      this.wasUp = true;
+    });
 
     this.client.on("message", (topic, buf) => {
       const parts = topic.split("/"); // robodu/{id}/{kind}

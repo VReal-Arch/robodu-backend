@@ -79,8 +79,17 @@ otomatis direkam ke tabel `command_history` di PostgreSQL sebagai riwayat.
 
 ## WebSocket (dashboard ↔ backend)
 
-- Backend → web: `telemetry`, `state` (snapshot), `status`, `estop`
-- Web → backend: `command` (`set_setpoint` | `set_pid` | `start` | `stop` | `estop` | `set_gait` | `homing`)
+- Backend → web: `telemetry`, `state` (snapshot), `status`, `estop`, `broker`, `pong`, `hello_ack`
+- Web → backend: `command` (`set_setpoint` | `set_pid` | `start` | `stop` | `estop` | `set_gait` | `homing`), `ping`, `hello`
+
+### Handshake (24 November 2026)
+
+Begitu WebSocket terbuka, web mengirim `{"type":"hello","client":"robodu-web","version":...,"ts":...}`.
+Backend membalas `hello_ack` berisi `server`, `version`, `broker` (status HiveMQ),
+`robotsOnline`/`robotsTotal`, `watchdogMs`, dan `echo` (= `ts` dari web, untuk
+menghitung waktu pulang-pergi), lalu mengirim snapshot `state`. `pong` juga
+membawa `echo`. Web lama yang tidak mengirim `hello` tetap jalan seperti biasa,
+dan web baru yang tersambung ke backend lama tetap jalan lewat snapshot.
 
 Semua command dari web divalidasi & di-clamp ke rentang aman sebelum diteruskan ke ESP32.
 
@@ -105,3 +114,21 @@ urutannya: **homing → start → stop**.
 Tiap ESP32 menjalankan loop PID sendiri (lokal, real-time). Backend hanya kirim
 setpoint + gain dan menerima telemetry — **PID tidak dihitung di backend**.
 Contoh pesan telemetry yang harus dipublish ESP32 ada di `src/types.ts`.
+
+
+## Perbaikan koneksi (12 November 2026)
+
+Dasar: commit `da57fed` (fitur homing tetap utuh). File yang diubah:
+`src/config.ts`, `src/mqtt.ts`, `src/ws.ts`, `src/index.ts`, `src/types.ts`,
+`.env.example`, `.env.production.example`.
+
+- Watchdog robot 6 s (dulu 3 s). Dengan 3 s, satu lonjakan latensi HiveMQ
+  sudah membuat alat di-STOP dan tampak "terputus" di web.
+- Ping WebSocket tiap 20 s, dashboard yang tidak membalas ditutup; balasan
+  `pong` untuk ping dari web (web baru memakainya untuk mendeteksi koneksi mati).
+- Pesan `broker` ke web saat server kehilangan / mendapat lagi HiveMQ.
+- Robot yang kembali lewat telemetry (sebelum heartbeat) diumumkan online.
+- `/health` menampilkan `wsClients` dan `watchdogTimeoutMs`.
+
+**Wajib di server produksi:** set `WATCHDOG_TIMEOUT_MS=6000` (atau hapus
+variabelnya, bawaan kode sekarang 6000). `WS_PING_MS` opsional (bawaan 20000).

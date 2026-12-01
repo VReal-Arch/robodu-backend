@@ -1,5 +1,16 @@
 export type RobotId = string;
-export type Gait = "idle" | "stand" | "balance" | "walk";
+/** "pose" (2026-12-01) = humanoid holds the joint angles sent with set_joints. */
+export type Gait = "idle" | "stand" | "balance" | "walk" | "pose";
+export const GAITS: Gait[] = ["idle", "stand", "balance", "walk", "pose"];
+
+/** Humanoid walking command (set_walk). All values are percentages. */
+export interface WalkCmd {
+  vx: number; // -100..100, + = forward
+  vy: number; // -100..100, + = step to the robot's left
+  wz: number; // -100..100, + = turn left (counter-clockwise from above)
+  speed: number; // 0..100, step frequency
+  step: number; // 0..100, foot lift / step length
+}
 export type RobotState = "balancing" | "idle" | "fault" | "homing";
 
 export interface PID {
@@ -44,7 +55,9 @@ export type CommandAction =
   | "stop"
   | "estop"
   | "set_gait"
-  | "homing";
+  | "homing"
+  | "set_joints" // humanoid: 13 joint angles (deg from home pose), used in gait "pose"
+  | "set_walk"; // humanoid: walking direction / speed, used in gait "walk"
 
 /** Web -> backend, then backend -> broker -> ESP32 on robodu/{robotId}/command */
 export interface CommandMsg {
@@ -58,6 +71,9 @@ export interface CommandMsg {
     ki?: number;
     kd?: number;
     gait?: Gait;
+    /** set_joints: 13 angles in degrees, PCA9685 channel order 1..13 (index 0 = ch1). */
+    joints?: number[];
+    walk?: WalkCmd;
   };
 }
 
@@ -66,7 +82,28 @@ export type ServerMsg =
   | TelemetryMsg
   | { type: "state"; robots: Record<string, PublicRobotState> }
   | { type: "status"; robotId: RobotId; connected: boolean }
-  | { type: "estop"; active: boolean };
+  | { type: "estop"; active: boolean }
+  | { type: "pong"; ts: number; echo?: number }
+  | { type: "broker"; connected: boolean }
+  | HelloAckMsg;
+
+/**
+ * Balasan handshake (2026-11-24). Dashboard mengirim {type:"hello"} begitu
+ * WebSocket terbuka; server menjawab dengan identitasnya dan kondisi jalur di
+ * belakangnya (broker MQTT, robot online), lalu mengirim snapshot state.
+ * `echo` = ts milik dashboard, untuk menghitung waktu pulang-pergi.
+ */
+export interface HelloAckMsg {
+  type: "hello_ack";
+  server: string;
+  version: string;
+  ts: number;
+  echo?: number;
+  broker: boolean;
+  robotsOnline: number;
+  robotsTotal: number;
+  watchdogMs: number;
+}
 
 export interface PublicRobotState {
   robotId: RobotId;

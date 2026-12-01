@@ -12,13 +12,20 @@ import { CommandMsg, RobotId } from "./types";
 
 async function main() {
   const state = new StateManager();
+  // Dideklarasikan lebih dulu karena callback MQTT memakainya; isinya dibuat
+  // setelah server HTTP siap.
+  let hub: WsHub;
   const db = new Db();
   await db.init();
 
   // ---- MQTT (device side) ----
   const mqtt = new MqttBridge({
     onTelemetry: (msg) => {
+      // Robot yang sempat dianggap putus lalu langsung mengirim telemetry
+      // (belum ada heartbeat) juga harus diumumkan online lagi ke web.
+      const before = state.snapshot()[msg.robotId]?.connected;
       state.applyTelemetry(msg);
+      if (!before) hub.broadcast({ type: "status", robotId: msg.robotId, connected: true });
       hub.broadcast(msg); // forward live telemetry to dashboards
     },
     onHeartbeat: (msg) => {
@@ -26,6 +33,8 @@ async function main() {
       state.touch(msg.robotId);
       if (!before) hub.broadcast({ type: "status", robotId: msg.robotId, connected: true });
     },
+    // Dashboard perlu tahu bedanya "robot mati" dan "server kehilangan broker".
+    onBrokerChange: (connected) => hub?.broadcast({ type: "broker", connected }),
   });
 
   // ---- HTTP + REST (presets) ----
@@ -40,6 +49,8 @@ async function main() {
       mqtt: mqtt.connected,
       mqttUrl: config.mqttUrl.replace(/\/\/.*@/, "//"), // no credentials
       mqttError: mqtt.lastError,
+      wsClients: hub.clientCount,
+      watchdogTimeoutMs: config.watchdogTimeoutMs,
       robots: state.snapshot(),
       estop: state.estop,
     });
@@ -72,9 +83,21 @@ async function main() {
   const server = http.createServer(app);
 
   // ---- WebSocket (web side) ----
-  const hub = new WsHub({
+  hub = new WsHub({
     server,
+    pingMs: config.wsPingMs,
     getSnapshot: () => ({ type: "state", robots: state.snapshot() }),
+    getHello: () => {
+      const robots = Object.values(state.snapshot());
+      return {
+        server: "robodu-backend",
+        version: "2026.11.24",
+        broker: mqtt.connected,
+        robotsOnline: robots.filter((r) => r.connected).length,
+        robotsTotal: robots.length,
+        watchdogMs: config.watchdogTimeoutMs,
+      };
+    },
     onCommand: (cmd) => handleWebCommand(cmd),
   });
 
@@ -120,7 +143,8 @@ async function main() {
     }
 
     mqtt.publishCommand(clean); // forward to ESP32
-    db.logChange(clean); // record the change as history
+    // set_joints streams ~10x/s while a slider is dragged; keep it out of the history table
+    if (clean.action !== "set_joints") db.logChange(clean); // record the change as history
     hub.broadcast({ type: "state", robots: state.snapshot() });
   }
 
