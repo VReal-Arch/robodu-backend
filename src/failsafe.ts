@@ -56,6 +56,16 @@ export function sanitizeCommand(cmd: CommandMsg): CommandMsg | null {
       return { ...out, payload: { walk: p.walk } };
     }
 
+    case "hm_cmd": {
+      // One robto_v3 command line (same as its Serial Monitor). The firmware
+      // clamps every value itself; here we only keep it a short, printable line.
+      if (safe.type !== "humanoid") return null;
+      if (typeof p.line !== "string") return null;
+      const line = p.line.trim();
+      if (line.length < 1 || line.length > 120 || !/^[\x20-\x7E]+$/.test(line)) return null;
+      return { ...out, payload: { line } };
+    }
+
     // Homing is allowed for any known robot. The master board decides which kits
     // actually need it (HOMING_TYPES) and ignores the command for the rest, so the
     // list of homing kits lives in one place: the firmware.

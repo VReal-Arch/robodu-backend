@@ -10,8 +10,17 @@ import { sanitizeCommand } from "./failsafe";
 import { ROBOT_IDS, isKnownRobot } from "./robots";
 import { CommandMsg, RobotId } from "./types";
 
+// Waktu proses start: hosting yang mematikan/me-restart proses (mis. Node.js di
+// web hosting Hostinger) terlihat dari uptime yang terus kembali kecil.
+const STARTED_AT = new Date();
+const uptimeS = () => Math.round(process.uptime());
+
 async function main() {
   const state = new StateManager();
+  console.log(
+    `[boot] pid ${process.pid} start ${STARTED_AT.toISOString()} | watchdog ${config.watchdogTimeoutMs} ms` +
+      (process.env.WATCHDOG_TIMEOUT_MS ? ` (env ${process.env.WATCHDOG_TIMEOUT_MS})` : ""),
+  );
   // Dideklarasikan lebih dulu karena callback MQTT memakainya; isinya dibuat
   // setelah server HTTP siap.
   let hub: WsHub;
@@ -33,6 +42,8 @@ async function main() {
       state.touch(msg.robotId);
       if (!before) hub.broadcast({ type: "status", robotId: msg.robotId, connected: true });
     },
+    // 2026-12-07: keluaran Serial humanoid (tab Monitor di web), diteruskan apa adanya.
+    onLog: (msg) => hub?.broadcast(msg),
     // Dashboard perlu tahu bedanya "robot mati" dan "server kehilangan broker".
     onBrokerChange: (connected) => hub?.broadcast({ type: "broker", connected }),
   });
@@ -45,6 +56,9 @@ async function main() {
   app.get("/health", (_req, res) => {
     res.json({
       ok: true,
+      uptimeS: uptimeS(),
+      startedAt: STARTED_AT.toISOString(),
+      pid: process.pid,
       db: db.ready,
       mqtt: mqtt.connected,
       mqttUrl: config.mqttUrl.replace(/\/\/.*@/, "//"), // no credentials
@@ -91,11 +105,13 @@ async function main() {
       const robots = Object.values(state.snapshot());
       return {
         server: "robodu-backend",
-        version: "2026.11.24",
+        version: "2026.12.07",
         broker: mqtt.connected,
         robotsOnline: robots.filter((r) => r.connected).length,
         robotsTotal: robots.length,
         watchdogMs: config.watchdogTimeoutMs,
+        uptimeS: uptimeS(),
+        startedAt: STARTED_AT.toISOString(),
       };
     },
     onCommand: (cmd) => handleWebCommand(cmd),
@@ -140,11 +156,18 @@ async function main() {
       state.setDesired(clean.robotId, { running: false });
     } else if (clean.action === "set_gait" && clean.payload?.gait) {
       state.setDesired(clean.robotId, { gait: clean.payload.gait });
+    } else if (clean.action === "hm_cmd") {
+      const l = (clean.payload?.line ?? "").toLowerCase();
+      if (l === "stop" || l === "home") state.setDesired(clean.robotId, { running: false, gait: "idle" });
     }
 
     mqtt.publishCommand(clean); // forward to ESP32
-    // set_joints streams ~10x/s while a slider is dragged; keep it out of the history table
-    if (clean.action !== "set_joints") db.logChange(clean); // record the change as history
+    // set_joints and hm_cmd tuning lines ("kp_r 2.4", "5 120") stream ~10x/s while a
+    // slider is dragged; keep them out of the history table. One-word hm_cmd lines
+    // (walk_rl, balance, stop, ...) are real mode changes and are recorded.
+    const streaming =
+      clean.action === "set_joints" || (clean.action === "hm_cmd" && /\s/.test(clean.payload?.line ?? ""));
+    if (!streaming) db.logChange(clean); // record the change as history
     hub.broadcast({ type: "state", robots: state.snapshot() });
   }
 
@@ -161,6 +184,13 @@ async function main() {
 
   server.listen(config.port, () => {
     console.log(`[http] REST + WebSocket on http://localhost:${config.port} (ws path /ws)`);
+  });
+}
+
+for (const sig of ["SIGTERM", "SIGINT"] as const) {
+  process.on(sig, () => {
+    console.warn(`[boot] ${sig} diterima setelah ${uptimeS()} s -> proses berhenti (hosting me-restart / idle?)`);
+    process.exit(0);
   });
 }
 

@@ -1,11 +1,13 @@
 import mqtt, { MqttClient } from "mqtt";
 import { config } from "./config";
-import { CommandMsg, HeartbeatMsg, RobotId, TelemetryMsg } from "./types";
+import { CommandMsg, HeartbeatMsg, LogMsg, RobotId, TelemetryMsg } from "./types";
 import { isKnownRobot } from "./robots";
 
 interface Handlers {
   onTelemetry: (msg: TelemetryMsg) => void;
   onHeartbeat: (msg: HeartbeatMsg) => void;
+  /** 2026-12-07: humanoid serial output lines (robodu/{id}/log). */
+  onLog?: (msg: LogMsg) => void;
   /** Dipanggil saat sambungan ke broker naik/turun. */
   onBrokerChange?: (connected: boolean) => void;
 }
@@ -42,9 +44,9 @@ export class MqttBridge {
       this.lastError = null;
       console.log(`[mqtt] connected to ${config.mqttUrl}`);
       handlers.onBrokerChange?.(true);
-      this.client.subscribe([`${P}/+/telemetry`, `${P}/+/heartbeat`], (err) => {
+      this.client.subscribe([`${P}/+/telemetry`, `${P}/+/heartbeat`, `${P}/+/log`], (err) => {
         if (err) console.error("[mqtt] subscribe error", err);
-        else console.log(`[mqtt] subscribed to ${P}/+/telemetry, ${P}/+/heartbeat`);
+        else console.log(`[mqtt] subscribed to ${P}/+/telemetry, ${P}/+/heartbeat, ${P}/+/log`);
       });
     });
 
@@ -80,6 +82,19 @@ export class MqttBridge {
         handlers.onTelemetry({ ...data, type: "telemetry", robotId: id as RobotId });
       } else if (kind === "heartbeat") {
         handlers.onHeartbeat({ type: "heartbeat", robotId: id as RobotId, ts: data.ts ?? Date.now() });
+      } else if (kind === "log" && Array.isArray(data.lines)) {
+        const lines = (data.lines as unknown[])
+          .filter((l): l is string => typeof l === "string")
+          .slice(0, 64)
+          .map((l) => l.slice(0, 400));
+        if (!lines.length) return;
+        handlers.onLog?.({
+          type: "log",
+          robotId: id as RobotId,
+          ts: typeof data.ts === "number" ? data.ts : Date.now(),
+          lines,
+          dropped: typeof data.dropped === "number" ? data.dropped : undefined,
+        });
       }
     });
   }

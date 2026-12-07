@@ -39,6 +39,42 @@ export interface TelemetryMsg {
    */
   homed?: boolean;
   homingFailed?: boolean;
+  /**
+   * 2026-12-07: true = the master board currently hears the kit's slave
+   * (fresh ESP-NOW packet). Drives the "Trainer kit tersambung" /
+   * "Robot tersambung" notification. Absent on older master firmware.
+   */
+  link?: boolean;
+  /** 2026-12-07: humanoid robto_v3 full telemetry (scaled integers). */
+  hm?: HumanoidTelemetry;
+}
+
+/**
+ * Humanoid telemetry from the master board (en_hmtel in espnow_link.h).
+ * Integers with fixed scales so the MQTT payload stays small.
+ */
+export interface HumanoidTelemetry {
+  v: number; // struct version
+  m: number; // RunMode: 0 idle, 1 walk, 2 walk_rl, 3 march, 4 balance, 5 balance_cp, 6 imu_stream
+  f: number; // flags: 1 imu ok, 2 imu sim, 4 imu_wait, 8 autostep, 16 backlash, 32 busy, 64 usb @TEL, 128 fallen
+  w: number; // IMU-constant progress 0..100, 255 = not waiting
+  n: number; // walk cycle number
+  c: number[]; // 13 servo angles, ch1..ch13, x0.1 deg
+  a: number[]; // pitch, roll, yaw x0.01 deg
+  r: number[]; // pitch/roll/yaw rate x0.1 deg/s
+  q: number[]; // quaternion w,x,y,z x1e-4
+  p: number[]; // pelvis x,y,z x0.1 mm
+  l: number[]; // left foot x,y,z x0.1 mm
+  k: number[]; // right foot x,y,z x0.1 mm
+}
+
+/** 2026-12-07: robot serial output lines, robodu/{robotId}/log (humanoid). */
+export interface LogMsg {
+  type: "log";
+  robotId: RobotId;
+  ts: number;
+  lines: string[];
+  dropped?: number;
 }
 
 /** Published by ESP32 on robodu/{robotId}/heartbeat (~1 Hz). */
@@ -57,7 +93,8 @@ export type CommandAction =
   | "set_gait"
   | "homing"
   | "set_joints" // humanoid: 13 joint angles (deg from home pose), used in gait "pose"
-  | "set_walk"; // humanoid: walking direction / speed, used in gait "walk"
+  | "set_walk" // humanoid: walking direction / speed, used in gait "walk"
+  | "hm_cmd"; // humanoid robto_v3 (2026-12-07): one text command line, e.g. "walk_rl", "kp_r 2.4"
 
 /** Web -> backend, then backend -> broker -> ESP32 on robodu/{robotId}/command */
 export interface CommandMsg {
@@ -74,12 +111,15 @@ export interface CommandMsg {
     /** set_joints: 13 angles in degrees, PCA9685 channel order 1..13 (index 0 = ch1). */
     joints?: number[];
     walk?: WalkCmd;
+    /** hm_cmd: one serial-monitor command line for the robto_v3 firmware. */
+    line?: string;
   };
 }
 
 /** Backend -> web (WebSocket). */
 export type ServerMsg =
   | TelemetryMsg
+  | LogMsg
   | { type: "state"; robots: Record<string, PublicRobotState> }
   | { type: "status"; robotId: RobotId; connected: boolean }
   | { type: "estop"; active: boolean }
@@ -103,6 +143,9 @@ export interface HelloAckMsg {
   robotsOnline: number;
   robotsTotal: number;
   watchdogMs: number;
+  /** Detik sejak proses backend start. Kecil terus = hosting me-restart proses. */
+  uptimeS?: number;
+  startedAt?: string;
 }
 
 export interface PublicRobotState {

@@ -132,3 +132,35 @@ Dasar: commit `da57fed` (fitur homing tetap utuh). File yang diubah:
 
 **Wajib di server produksi:** set `WATCHDOG_TIMEOUT_MS=6000` (atau hapus
 variabelnya, bawaan kode sekarang 6000). `WS_PING_MS` opsional (bawaan 20000).
+
+## Kenapa server sering putus (2 Desember 2026)
+
+`api.robodu.id` berjalan sebagai aplikasi Node.js di **web hosting Hostinger**
+(LiteSpeed). Menurut dokumentasi Hostinger, jenis hosting ini:
+
+- **tidak mendukung WebSocket masuk** (hanya keluar),
+- **menghentikan proses aplikasi kalau tidak ada traffic masuk** selama beberapa
+  waktu, lalu menyalakannya lagi saat ada request berikutnya,
+- **menghentikan pekerjaan latar** (koneksi MQTT, timer watchdog) setiap
+  aplikasi di-deploy atau di-restart.
+
+Backend ini justru butuh ketiganya: WebSocket ke dashboard, koneksi MQTT ke
+HiveMQ yang selalu hidup, dan watchdog tiap detik. Akibatnya:
+- dashboard sesekali "Offline",
+- setelah server lama sepi, robot tampak offline sampai proses menyala lagi,
+- semua status di memori hilang setiap kali proses di-restart.
+
+**Solusi permanen:** pindahkan backend ke VPS (mis. Hostinger VPS KVM 1) atau
+layanan yang menjalankan proses terus-menerus. `robodu-backend/Dockerfile` dan
+`docker-compose.prod.yml` sudah siap. Dengan HiveMQ, cukup jalankan service
+`backend` dan isi `MQTT_URL`/`MQTT_USERNAME`/`MQTT_PASSWORD` di `.env`.
+
+**Sementara masih di Hostinger:**
+1. Di hPanel → Node.js → Environment variables, ubah `WATCHDOG_TIMEOUT_MS`
+   menjadi `6000`. Produksi masih `3000`. Kode baru juga memaksa minimal 5000.
+2. Buat cron job (hPanel → Cron Jobs) atau monitor UptimeRobot yang membuka
+   `https://api.robodu.id/health` tiap 1–5 menit, supaya proses tidak
+   dihentikan saat sepi.
+3. Pantau `uptimeS` / `startedAt` di `/health` (baru). Kalau angkanya sering
+   kembali kecil, proses sedang di-restart oleh hosting.
+

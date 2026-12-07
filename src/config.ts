@@ -11,7 +11,9 @@ export const config = {
   // Heartbeat datang tiap 1 s lewat HiveMQ (cluster Eropa, latensi dari
   // Indonesia ~300 ms dan bisa melonjak). 3 s terlalu ketat: satu lonjakan
   // latensi sudah membuat robot di-stop dan tampak "terputus" di web.
-  watchdogTimeoutMs: parseInt(process.env.WATCHDOG_TIMEOUT_MS || "6000", 10),
+  // Di bawah 5 s dipaksa naik (produksi sempat tertinggal di 3000 -> robot
+  // sering tampak putus). Nilai asli dari env tetap dicatat saat start.
+  watchdogTimeoutMs: Math.max(5000, parseInt(process.env.WATCHDOG_TIMEOUT_MS || "6000", 10) || 6000),
   // Interval ping WebSocket ke dashboard. Proxy hosting menutup koneksi WS
   // yang diam ~60 s, dan koneksi yang mati diam-diam (laptop pindah WiFi)
   // baru ketahuan lewat ping ini.
