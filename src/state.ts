@@ -40,6 +40,15 @@ export class StateManager {
    * Last homing status reported by the robot: true/false for kits that need
    * homing, undefined for kits that do not (or before the first telemetry).
    */
+  /** Previous telemetry of a kit (for detecting changes), without copying all state. */
+  lastTelemetry(id: RobotId): TelemetryMsg | undefined {
+    return this.robots[id]?.last;
+  }
+
+  isConnected(id: RobotId): boolean {
+    return this.robots[id]?.connected ?? false;
+  }
+
   homedStatus(id: RobotId): boolean | undefined {
     return this.robots[id]?.last?.homed;
   }

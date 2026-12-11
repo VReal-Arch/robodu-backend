@@ -10,6 +10,8 @@ interface Options {
   getHello?: () => Omit<HelloAckMsg, "type" | "ts" | "echo">;
   /** Interval ping ke tiap dashboard (ms). 0 = matikan. */
   pingMs?: number;
+  /** 2026-12-11: dashboard connect / disconnect / hello, for the activity log. */
+  onClientEvent?: (event: "connected" | "disconnected" | "hello" | "timeout", info: Record<string, unknown>) => void;
 }
 
 type Live = WebSocket & { isAlive?: boolean };
@@ -21,10 +23,12 @@ export class WsHub {
   constructor(private opts: Options) {
     this.wss = new WebSocketServer({ server: opts.server, path: "/ws" });
 
-    this.wss.on("connection", (raw) => {
+    this.wss.on("connection", (raw, req) => {
       const ws = raw as Live;
       ws.isAlive = true;
       console.log(`[ws] client connected (${this.wss.clients.size} aktif)`);
+      const origin = typeof req?.headers?.origin === "string" ? req.headers.origin : undefined;
+      opts.onClientEvent?.("connected", { clients: this.wss.clients.size, origin });
       // send current state immediately
       this.send(ws, opts.getSnapshot());
 
@@ -53,6 +57,10 @@ export class WsHub {
         // identitas dan kondisi jalur, lalu snapshot terbaru supaya keduanya
         // mulai dari keadaan yang sama.
         if (data && data.type === "hello") {
+          opts.onClientEvent?.("hello", {
+            client: typeof data.client === "string" ? data.client.slice(0, 64) : undefined,
+            version: typeof data.version === "string" ? data.version.slice(0, 64) : undefined,
+          });
           if (opts.getHello) {
             const echo = typeof data.ts === "number" ? data.ts : undefined;
             this.send(ws, { type: "hello_ack", ts: Date.now(), echo, ...opts.getHello() });
@@ -65,7 +73,10 @@ export class WsHub {
         }
       });
 
-      ws.on("close", () => console.log(`[ws] client disconnected (${this.wss.clients.size} aktif)`));
+      ws.on("close", (code) => {
+        console.log(`[ws] client disconnected (${this.wss.clients.size} aktif)`);
+        opts.onClientEvent?.("disconnected", { clients: this.wss.clients.size, code });
+      });
       ws.on("error", (e) => console.warn("[ws] error", e.message));
     });
 
@@ -79,6 +90,7 @@ export class WsHub {
           const ws = c as Live;
           if (ws.isAlive === false) {
             console.warn("[ws] client tidak membalas ping -> ditutup");
+            this.opts.onClientEvent?.("timeout", { clients: this.wss.clients.size });
             ws.terminate();
             continue;
           }

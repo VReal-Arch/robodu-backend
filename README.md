@@ -73,6 +73,8 @@ docker-compose.yml
 | POST   | `/api/presets`       | simpan preset             |
 | DELETE | `/api/presets/:id`   | hapus preset              |
 | GET    | `/api/history`       | history perubahan data    |
+| GET    | `/api/events`        | log semua event (`?robotId=&category=&limit=`) |
+| GET    | `/api/sessions`      | sesi pemakaian alat (start → stop) |
 
 Setiap perubahan data dari dashboard (setpoint, PID, start/stop, e-stop, gait)
 otomatis direkam ke tabel `command_history` di PostgreSQL sebagai riwayat.
@@ -164,3 +166,30 @@ layanan yang menjalankan proses terus-menerus. `robodu-backend/Dockerfile` dan
 3. Pantau `uptimeS` / `startedAt` di `/health` (baru). Kalau angkanya sering
    kembali kecil, proses sedang di-restart oleh hosting.
 
+
+## Log aktivitas ke Supabase (11 Desember 2026)
+
+Semua aktivitas sekarang disimpan ke database (Supabase), bukan hanya command dari dashboard.
+
+| Tabel             | Isi |
+| ----------------- | --- |
+| `command_history` | command yang diterima: start, stop, homing, setpoint, PID, gait, mode humanoid. Slider/joystick (`set_joints`, `set_walk`, tuning `hm_cmd`) ditipiskan jadi maks. 1 baris/detik (nilai pertama & terakhir selalu tersimpan) |
+| `event_log`       | `system` (backend start/stop), `broker` (HiveMQ putus/sambung), `robot` (online, offline oleh watchdog, perubahan state, homing selesai/gagal, link ESP-NOW, health, PID dari alat, mode & jatuh humanoid, run start/stop), `web` (dashboard connect/disconnect/hello), `command` (ditolak + alasannya, e-stop), `serial` (baris Serial Monitor humanoid) |
+| `sessions`        | satu baris per pemakaian alat: `started_at`, `ended_at`, `started_by` (`web:start`, `keypad:start`, `device`, ...), `end_reason` (`web:stop`, `web:estop`, `offline`, `fault`, `backend_stop`, ...) |
+| `telemetry_log`   | sampel telemetry 1×/detik per alat selama berjalan/homing (setpoint, actual, error, output, PID, state, IMU, data humanoid) |
+
+Tabel dibuat / di-upgrade otomatis saat backend start. Penulisan dikirim per batch tiap 2 detik.
+Kalau database tidak bisa dihubungi, data ditahan di memori (maks. 20.000 baris) dan dicoba lagi,
+error dicetak di log dengan petunjuk penyebabnya, dan setup database dicoba ulang tiap 30 detik.
+
+**Cek apakah log sampai ke Supabase:** buka `/health` → bagian `dbLog`:
+`ready: true`, `lastWriteAt` baru, `lastError: null`, `queued` kecil. Kalau `target` berisi
+`localhost:5432`, berarti `DATABASE_URL` belum di-set di server.
+
+Pengaturan (env): `TELEMETRY_LOG_MS` (1000), `TELEMETRY_IDLE_LOG_MS` (0 = tidak simpan saat diam),
+`TELEMETRY_RETENTION_DAYS` (30; telemetry & baris serial lebih tua dihapus otomatis agar database
+gratis 500 MB tidak penuh; command, event lain, dan sesi tidak pernah dihapus), `LOG_SERIAL` (1),
+`DB_FLUSH_MS` (2000).
+
+Tabel `event_log`, `sessions`, `telemetry_log` memakai Row Level Security tanpa policy, jadi tidak
+bisa dibaca lewat REST API Supabase dengan anon key. Backend tetap bisa karena masuk sebagai pemilik tabel.
